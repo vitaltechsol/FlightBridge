@@ -766,27 +766,6 @@ await client.SendEventAsync(
 
 ---
 
-## Future Expansion
-
-### Additional Aircraft
-- Fenix A320
-- iFly 737NG
-- Leonardo Maddog
-- FlyByWire A32NX
-
-### Protocol Enhancements
-- Compression for large payloads (gzip)
-- Differential updates (only changed data)
-- Snapshot/restore aircraft state
-- Recording and playback
-
-### Advanced Features
-- HTTP REST API alongside WebSocket
-- Plugin system for custom data transformations
-- Multi-simulator support (P3D + MSFS simultaneously)
-- Cloud synchronization for multi-PC setups
-
----
 
 ## Coding Standards & Conventions
 
