@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "FlightBridge (Package)": {
+      "commandName": "MsixPackage"
+    },
+    "FlightBridge (Unpackaged)": {
+      "commandName": "Project"
+    }
+  }
+}
