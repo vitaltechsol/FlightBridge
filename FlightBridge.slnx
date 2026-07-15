@@ -1,13 +1,6 @@
 <Solution>
-  <Configurations>
-    <Platform Name="ARM64" />
-    <Platform Name="x64" />
-    <Platform Name="x86" />
-  </Configurations>
-  <Project Path="FlightBridge.csproj">
-    <Platform Solution="*|ARM64" Project="ARM64" />
-    <Platform Solution="*|x64" Project="x64" />
-    <Platform Solution="*|x86" Project="x86" />
-    <Deploy />
-  </Project>
+  <Project Path="FlightBridge.App/FlightBridge.App.csproj" />
+  <Project Path="FlightBridge.Common/FlightBridge.Common.csproj" />
+  <Project Path="FlightBridge.Core/FlightBridge.Core.csproj" />
+  <Project Path="FlightBridge.SDK/FlightBridge.SDK.csproj" />
 </Solution>
