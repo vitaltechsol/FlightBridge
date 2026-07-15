@@ -4,6 +4,15 @@
 
 **FlightBridge** is a Windows application that bridges PMDG flight simulator aircraft (737, 777) with external applications via a WebSocket server using MessagePack protocol. It eliminates the need for developers to integrate with individual aircraft SDKs.
 
+### Core Principles
+
+1. **Single Aircraft Connection**: FlightBridge connects to **one aircraft at a time** (either 737 or 777, not both simultaneously)
+2. **Generic Client Design**: Client applications connect to FlightBridge in a **generic, aircraft-agnostic way**
+   - Same connection process regardless of aircraft type
+   - Server notifies clients which aircraft is currently active
+   - Clients don't need aircraft-specific logic for connection/disconnection
+   - Aircraft-specific data is in the payload, but connection handling is universal
+
 ### Target Framework
 - .NET 8
 - WinUI 3
@@ -202,9 +211,12 @@ private:
 };
 ```
 
-### 5. Aircraft Detection Strategy
+### 5. Single Aircraft Connection Model
 
-**Implementation**:
+**Core Principle**: FlightBridge connects to **ONE aircraft at a time** (737 OR 777, never both)
+
+**Aircraft Detection & Lifecycle**:
+
 ```csharp
 public interface IAircraftModule
 {
@@ -218,13 +230,66 @@ public interface IAircraftModule
 	event EventHandler<AircraftDataReceivedEventArgs> DataReceived;
 	Task SendEventAsync(uint eventId, uint parameter);
 }
+
+// Core orchestrator manages single active aircraft
+public class AircraftOrchestrator
+{
+	private IAircraftModule? _activeAircraft;
+
+	// Poll modules, first to connect wins
+	public async Task<AircraftType> DetectAndConnectAsync()
+	{
+		foreach (var module in _availableModules)
+		{
+			if (await module.TryConnectAsync())
+			{
+				_activeAircraft = module;
+				await NotifyClientsAircraftConnected(module.AircraftType);
+				return module.AircraftType;
+			}
+		}
+		return AircraftType.Unknown;
+	}
+
+	// If aircraft changes (user loads different plane), disconnect old, connect new
+	public async Task SwitchAircraftAsync()
+	{
+		if (_activeAircraft != null)
+		{
+			await _activeAircraft.StopAsync();
+			await NotifyClientsAircraftDisconnected();
+		}
+		await DetectAndConnectAsync();
+	}
+}
 ```
 
-**Detection Flow**:
-1. Core polls each registered aircraft module
-2. Module attempts SimConnect connection and reads aircraft title
-3. First successful connection wins
-4. If aircraft changes, disconnect current and re-poll
+**Client Perspective (Generic Connection)**:
+1. Client connects to `ws://localhost:9000/flightbridge` **without knowing which aircraft**
+2. Server sends `AircraftConnected` message with aircraft type
+3. Client starts receiving `AircraftData` messages (payload is aircraft-specific, but envelope is generic)
+4. If aircraft changes, server sends `AircraftDisconnected` then new `AircraftConnected`
+5. Client doesn't need to reconnect - same WebSocket connection continues
+
+**Example Client Flow**:
+```csharp
+// Client connects generically
+await client.ConnectAsync("ws://localhost:9000");
+
+// Server notifies which aircraft is active
+client.AircraftConnected += (sender, e) => {
+	Console.WriteLine($"Aircraft: {e.AircraftType}"); // "Pmdg737" or "Pmdg777"
+};
+
+// Client receives data - same event regardless of aircraft
+client.AircraftDataReceived += (sender, e) => {
+	// e.Aircraft tells you which type
+	// e.Data contains aircraft-specific payload
+};
+
+// Client sends commands - aircraft type is in the message
+await client.SendEventAsync(AircraftType.Pmdg737, eventId, param);
+```
 
 ---
 
@@ -406,27 +471,35 @@ catch (Exception ex)
 
 ## SDK Design (FlightBridge.SDK)
 
+### Design Philosophy: Generic, Aircraft-Agnostic Client
+
+**Key Principle**: Clients connect **once** to FlightBridge and receive notifications about which aircraft is active. The same WebSocket connection works for all aircraft types.
+
 ### Public API
 
 ```csharp
 public sealed class FlightBridgeClient : IAsyncDisposable
 {
-	// Connection
+	// Generic connection - no aircraft type specified
 	public Task ConnectAsync(string uri, CancellationToken ct = default);
 	public Task DisconnectAsync();
 	public bool IsConnected { get; }
 
-	// Events
+	// Current aircraft state (set by server)
+	public AircraftType? CurrentAircraft { get; }
+	public bool IsAircraftConnected => CurrentAircraft.HasValue && CurrentAircraft != AircraftType.Unknown;
+
+	// Generic events - work for any aircraft
 	public event EventHandler<AircraftConnectedEventArgs>? AircraftConnected;
 	public event EventHandler<AircraftDisconnectedEventArgs>? AircraftDisconnected;
 	public event EventHandler<AircraftDataEventArgs>? AircraftDataReceived;
 	public event EventHandler<ErrorEventArgs>? ErrorReceived;
 
-	// Typed data events
+	// Optional: Typed data events for convenience
 	public event EventHandler<Pmdg737DataEventArgs>? Pmdg737DataReceived;
 	public event EventHandler<Pmdg777DataEventArgs>? Pmdg777DataReceived;
 
-	// Commands
+	// Commands (aircraft type is part of the message, not the method)
 	public Task SendEventAsync(AircraftType aircraft, uint eventId, uint parameter);
 	public Task SubscribeAsync(AircraftType aircraft, params string[] dataFields);
 	public Task UnsubscribeAsync(AircraftType aircraft);

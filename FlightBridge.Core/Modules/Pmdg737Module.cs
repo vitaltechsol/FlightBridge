@@ -11,7 +11,7 @@ namespace FlightBridge.Core.Modules;
 /// </summary>
 public sealed class Pmdg737Module : IAircraftModule
 {
-    private readonly ILogger _logger;
+    private readonly Serilog.ILogger _logger;
     private IntPtr _nativeHandle;
     private Pmdg737Native.DataCallback? _dataCallback;
     private Pmdg737Native.ErrorCallback? _errorCallback;
@@ -23,7 +23,7 @@ public sealed class Pmdg737Module : IAircraftModule
 
     public event EventHandler<AircraftDataReceivedEventArgs>? DataReceived;
 
-    public Pmdg737Module(ILogger logger)
+    public Pmdg737Module(Serilog.ILogger logger)
     {
         _logger = logger;
 

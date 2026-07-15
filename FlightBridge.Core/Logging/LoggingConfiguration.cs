@@ -12,9 +12,9 @@ public static class LoggingConfiguration
     /// <summary>
     /// Configures and creates the Serilog logger based on settings.
     /// </summary>
-    public static ILogger CreateLogger(LoggingSettings settings)
+    public static Serilog.ILogger CreateLogger(LoggingSettings settings)
     {
-        var logPath = settings.LogFilePath ?? ConfigurationManager.GetDefaultLogDirectory();
+        var logPath = settings.LogFilePath ?? Configuration.ConfigurationManager.GetDefaultLogDirectory();
         var logFile = Path.Combine(logPath, "flightbridge-.log");
 
         if (!Directory.Exists(logPath))
@@ -64,7 +64,7 @@ public static class LoggingConfiguration
     /// <summary>
     /// Creates a logger with default settings.
     /// </summary>
-    public static ILogger CreateDefaultLogger()
+    public static Serilog.ILogger CreateDefaultLogger()
     {
         return CreateLogger(new LoggingSettings());
     }
