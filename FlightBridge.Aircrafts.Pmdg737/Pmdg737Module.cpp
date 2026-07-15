@@ -139,7 +139,7 @@ extern "C" {
 		return connection->IsConnected();
 	}
 
-	PMDG737_API const char* GetLastError(void* handle) {
+	PMDG737_API const char* GetLastErrorMessage(void* handle) {
 		if (!handle) return "Invalid handle";
 		auto* connection = static_cast<Pmdg737Connection*>(handle);
 		return connection->GetLastError();

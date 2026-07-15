@@ -19,17 +19,48 @@ public sealed class FlightBridgeServer : IAsyncDisposable
     private WebApplication? _app;
     private AircraftOrchestrator? _orchestrator;
     private WebSocket.WebSocketHandler? _wsHandler;
-    private readonly DateTimeOffset _startTime;
+    private readonly DateTimeOffset _creationTime;
+    private DateTimeOffset? _startTime;
+    private readonly object _stateLock = new();
 
-    public bool IsRunning => _app != null;
+    /// <summary>
+    /// Gets whether the server is currently running.
+    /// </summary>
+    public bool IsRunning
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                return _app != null && _startTime.HasValue;
+            }
+        }
+    }
 
+    /// <summary>
+    /// Gets the server uptime, or null if not running.
+    /// </summary>
+    public TimeSpan? Uptime
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                return _startTime.HasValue ? DateTimeOffset.UtcNow - _startTime.Value : null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the orchestrator managing aircraft connections.
+    /// </summary>
     public AircraftOrchestrator? Orchestrator => _orchestrator;
 
     public FlightBridgeServer(Serilog.ILogger logger, FlightBridgeConfiguration configuration)
     {
         _logger = logger;
         _configuration = configuration;
-        _startTime = DateTimeOffset.UtcNow;
+        _creationTime = DateTimeOffset.UtcNow;
     }
 
     /// <summary>
@@ -37,90 +68,129 @@ public sealed class FlightBridgeServer : IAsyncDisposable
     /// </summary>
     public async Task StartAsync(IEnumerable<IAircraftModule> aircraftModules, CancellationToken cancellationToken = default)
     {
-        if (_app != null)
+        lock (_stateLock)
         {
-            throw new InvalidOperationException("Server is already running");
+            if (_app != null)
+            {
+                throw new InvalidOperationException("Server is already running");
+            }
         }
 
+        _logger.Information("═══════════════════════════════════════════════════");
         _logger.Information("Starting FlightBridge Server v{Version}...", GetVersion());
+        _logger.Information("═══════════════════════════════════════════════════");
         _logger.Information("Configuration:");
         _logger.Information("  Port: {Port}", _configuration.Server.Port);
         _logger.Information("  Max Connections: {MaxConnections}", _configuration.Server.MaxConnections);
         _logger.Information("  Auto Detect Aircraft: {AutoDetect}", _configuration.Aircraft.AutoDetectAircraft);
 
-        // Create orchestrator
-        _orchestrator = new AircraftOrchestrator(_logger, aircraftModules);
-
-        // Create WebSocket handler
-        _wsHandler = new WebSocket.WebSocketHandler(_logger, _orchestrator);
-
-        // Build web application
-        var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+        try
         {
-            ContentRootPath = AppContext.BaseDirectory,
-            WebRootPath = AppContext.BaseDirectory
-        });
+            // Create orchestrator
+            _logger.Information("Creating aircraft orchestrator...");
+            _orchestrator = new AircraftOrchestrator(_logger, aircraftModules);
 
-        // Configure Kestrel
-        builder.WebHost.ConfigureKestrel(options =>
-        {
-            options.ListenAnyIP(_configuration.Server.Port);
-        });
+            // Create WebSocket handler
+            _logger.Information("Creating WebSocket handler...");
+            _wsHandler = new WebSocket.WebSocketHandler(_logger, _orchestrator, _configuration.Server.MaxConnections);
 
-        // Add services
-        builder.Services.AddSingleton(_logger);
-        builder.Services.AddSingleton(_orchestrator);
-        builder.Services.AddSingleton(_wsHandler);
-
-        _app = builder.Build();
-
-        // Configure WebSocket middleware
-        var webSocketOptions = new WebSocketOptions
-        {
-            KeepAliveInterval = TimeSpan.FromSeconds(30)
-        };
-
-        _app.UseWebSockets(webSocketOptions);
-
-        // Map WebSocket endpoint
-        _app.Map("/flightbridge", async context =>
-        {
-            if (context.WebSockets.IsWebSocketRequest)
+            // Build web application
+            _logger.Information("Configuring web server...");
+            var builder = WebApplication.CreateBuilder(new WebApplicationOptions
             {
-                var clientId = Guid.NewGuid().ToString();
-                using var webSocket = await context.WebSockets.AcceptWebSocketAsync();
+                ContentRootPath = AppContext.BaseDirectory,
+                WebRootPath = AppContext.BaseDirectory,
+                Args = Array.Empty<string>()
+            });
 
-                await _wsHandler.HandleConnectionAsync(webSocket, clientId);
-            }
-            else
+            // Suppress default logging to console (we use Serilog)
+            builder.Logging.ClearProviders();
+
+            // Configure Kestrel
+            builder.WebHost.ConfigureKestrel(options =>
             {
-                context.Response.StatusCode = StatusCodes.Status400BadRequest;
-                await context.Response.WriteAsync("WebSocket connection required");
-            }
-        });
+                options.ListenAnyIP(_configuration.Server.Port);
+            });
 
-        // Start the web server
-        await _app.StartAsync(cancellationToken);
+            // Add services
+            builder.Services.AddSingleton(_logger);
+            builder.Services.AddSingleton(_orchestrator);
+            builder.Services.AddSingleton(_wsHandler);
 
-        _logger.Information("✓ WebSocket server started on port {Port}", _configuration.Server.Port);
-        _logger.Information("✓ Endpoint: ws://localhost:{Port}/flightbridge", _configuration.Server.Port);
+            _app = builder.Build();
 
-        // Auto-detect aircraft if enabled
-        if (_configuration.Aircraft.AutoDetectAircraft)
-        {
-            _logger.Information("Auto-detecting aircraft...");
-            _ = Task.Run(async () =>
+            // Configure WebSocket middleware
+            var webSocketOptions = new WebSocketOptions
             {
-                var aircraft = await _orchestrator.DetectAndConnectAsync(cancellationToken);
+                KeepAliveInterval = TimeSpan.FromSeconds(30)
+            };
 
-                if (aircraft == Common.Enums.AircraftType.Unknown)
+            _app.UseWebSockets(webSocketOptions);
+
+            // Map WebSocket endpoint
+            _app.Map("/flightbridge", async context =>
+            {
+                if (context.WebSockets.IsWebSocketRequest)
                 {
-                    _logger.Information("No aircraft detected. Waiting for simulator...");
-                }
-            }, cancellationToken);
-        }
+                    var clientId = Guid.NewGuid().ToString();
+                    using var webSocket = await context.WebSockets.AcceptWebSocketAsync();
 
-        _logger.Information("✓ FlightBridge Server is ready");
+                    await _wsHandler.HandleConnectionAsync(webSocket, clientId);
+                }
+                else
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await context.Response.WriteAsync("WebSocket connection required");
+                }
+            });
+
+            // Start the web server
+            _logger.Information("Starting web server...");
+            await _app.StartAsync(cancellationToken);
+
+            lock (_stateLock)
+            {
+                _startTime = DateTimeOffset.UtcNow;
+            }
+
+            _logger.Information("✓ WebSocket server started on port {Port}", _configuration.Server.Port);
+            _logger.Information("✓ Endpoint: ws://localhost:{Port}/flightbridge", _configuration.Server.Port);
+
+            // Auto-detect aircraft if enabled
+            if (_configuration.Aircraft.AutoDetectAircraft)
+            {
+                _logger.Information("Auto-detecting aircraft...");
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var aircraft = await _orchestrator.DetectAndConnectAsync(cancellationToken);
+
+                        if (aircraft == Common.Enums.AircraftType.Unknown)
+                        {
+                            _logger.Information("No aircraft detected. Waiting for simulator...");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.Error(ex, "Error during aircraft auto-detection");
+                    }
+                }, cancellationToken);
+            }
+
+            _logger.Information("═══════════════════════════════════════════════════");
+            _logger.Information("✓ FlightBridge Server is READY");
+            _logger.Information("═══════════════════════════════════════════════════");
+        }
+        catch (Exception ex)
+        {
+            _logger.Error(ex, "Failed to start FlightBridge Server");
+
+            // Clean up on failure
+            await CleanupAsync();
+
+            throw;
+        }
     }
 
     /// <summary>
@@ -128,35 +198,92 @@ public sealed class FlightBridgeServer : IAsyncDisposable
     /// </summary>
     public async Task StopAsync(CancellationToken cancellationToken = default)
     {
-        if (_app == null)
+        lock (_stateLock)
         {
-            return;
+            if (_app == null)
+            {
+                return;
+            }
         }
 
+        _logger.Information("═══════════════════════════════════════════════════");
         _logger.Information("Stopping FlightBridge Server...");
+        _logger.Information("═══════════════════════════════════════════════════");
 
-        // Stop web server
-        await _app.StopAsync(cancellationToken);
+        try
+        {
+            // Stop web server first to reject new connections
+            _logger.Information("Stopping web server...");
+            await _app.StopAsync(cancellationToken);
 
+            // Clean up resources
+            await CleanupAsync();
+
+            lock (_stateLock)
+            {
+                _startTime = null;
+            }
+
+            _logger.Information("═══════════════════════════════════════════════════");
+            _logger.Information("✓ FlightBridge Server stopped");
+            _logger.Information("═══════════════════════════════════════════════════");
+        }
+        catch (Exception ex)
+        {
+            _logger.Error(ex, "Error during server shutdown");
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Cleans up server resources.
+    /// </summary>
+    private async Task CleanupAsync()
+    {
         // Dispose WebSocket handler
         if (_wsHandler != null)
         {
-            await _wsHandler.DisposeAsync();
+            _logger.Information("Disposing WebSocket handler...");
+            try
+            {
+                await _wsHandler.DisposeAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger.Error(ex, "Error disposing WebSocket handler");
+            }
             _wsHandler = null;
         }
 
         // Dispose orchestrator
         if (_orchestrator != null)
         {
-            await _orchestrator.DisposeAsync();
+            _logger.Information("Disposing aircraft orchestrator...");
+            try
+            {
+                await _orchestrator.DisposeAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger.Error(ex, "Error disposing orchestrator");
+            }
             _orchestrator = null;
         }
 
         // Dispose app
-        await _app.DisposeAsync();
-        _app = null;
-
-        _logger.Information("✓ FlightBridge Server stopped");
+        if (_app != null)
+        {
+            _logger.Information("Disposing web application...");
+            try
+            {
+                await _app.DisposeAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger.Error(ex, "Error disposing web application");
+            }
+            _app = null;
+        }
     }
 
     public async ValueTask DisposeAsync()

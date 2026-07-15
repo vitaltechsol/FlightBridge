@@ -53,7 +53,7 @@ extern "C" {
 	/// <summary>
 	/// Gets the last error message.
 	/// </summary>
-	PMDG737_API const char* GetLastError(void* handle);
+	PMDG737_API const char* GetLastErrorMessage(void* handle);
 
 	/// <summary>
 	/// Disposes the PMDG 737 module and cleans up resources.

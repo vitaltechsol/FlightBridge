@@ -66,7 +66,7 @@ internal static class Pmdg737Native
     /// <summary>
     /// Gets the last error message.
     /// </summary>
-    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "GetLastErrorMessage")]
     [return: MarshalAs(UnmanagedType.LPStr)]
     public static extern string GetLastError(IntPtr handle);
 

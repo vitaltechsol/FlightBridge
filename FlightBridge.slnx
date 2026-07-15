@@ -1,6 +1,11 @@
 <Solution>
-  <Project Path="FlightBridge.App/FlightBridge.App.csproj" />
   <Project Path="FlightBridge.Common/FlightBridge.Common.csproj" />
   <Project Path="FlightBridge.Core/FlightBridge.Core.csproj" />
   <Project Path="FlightBridge.SDK/FlightBridge.SDK.csproj" />
+  <Project Path="FlightBridge.App/FlightBridge.App.csproj">
+    <Platform Project="x64" />
+  </Project>
+  <Project Path="FlightBridge.ServerHost/FlightBridge.ServerHost.csproj" />
+  <Project Path="FlightBridge.Examples/FlightBridge.Examples.csproj" />
+  <Project Path="FlightBridge.Aircrafts.Pmdg737/FlightBridge.Aircrafts.Pmdg737.vcxproj" Id="8b7f7f7e-1234-4567-89ab-cdef01234567" />
 </Solution>
