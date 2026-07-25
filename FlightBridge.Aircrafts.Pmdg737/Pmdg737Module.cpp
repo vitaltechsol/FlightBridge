@@ -1,31 +1,118 @@
 #include "Pmdg737Module.h"
+#include "SDK/PMDG_NG3_SDK.h"
+
+// Use stub mode for development without real SimConnect SDK
+#define SIMCONNECT_STUB_MODE
+#include <SimConnect_Stub.h>
+
 #include <string>
 #include <thread>
 #include <atomic>
+#include <mutex>
 #include <cstring>
+#include <memory>
 
-// Stub implementation for Phase 1 - will integrate real PMDG SDK later
+// SimConnect integration for PMDG 737 NGX
 class Pmdg737Connection {
 private:
 	DataCallback dataCallback_;
 	ErrorCallback errorCallback_;
 	std::atomic<bool> connected_;
 	std::atomic<bool> running_;
-	std::thread workerThread_;
+	std::thread dispatchThread_;
 	std::string lastError_;
+	mutable std::mutex errorMutex_;
 
-	void WorkerThreadProc() {
-		// Stub: This will eventually call SimConnect_CallDispatch in a loop
+	HANDLE hSimConnect_;
+	PMDG_NG3_Data currentData_;
+	std::mutex dataMutex_;
+
+	// SimConnect dispatch callback
+	static void CALLBACK DispatchProc(SIMCONNECT_RECV* pData, DWORD cbData, void* pContext) {
+		auto* connection = static_cast<Pmdg737Connection*>(pContext);
+		if (!connection) return;
+
+		switch (pData->dwID) {
+		case SIMCONNECT_RECV_ID_OPEN:
+		{
+			auto* openData = static_cast<SIMCONNECT_RECV_OPEN*>(pData);
+			connection->OnSimConnectOpen(openData);
+			break;
+		}
+		case SIMCONNECT_RECV_ID_QUIT:
+		{
+			connection->OnSimConnectQuit();
+			break;
+		}
+		case SIMCONNECT_RECV_ID_EXCEPTION:
+		{
+			auto* ex = static_cast<SIMCONNECT_RECV_EXCEPTION*>(pData);
+			connection->OnSimConnectException(ex);
+			break;
+		}
+		case SIMCONNECT_RECV_ID_CLIENT_DATA:
+		{
+			// PMDG 737 uses client data for communication
+			auto* clientData = static_cast<SIMCONNECT_RECV_CLIENT_DATA*>(pData);
+			connection->OnDataReceived(clientData);
+			break;
+		}
+		}
+	}
+
+	void OnSimConnectOpen(SIMCONNECT_RECV_OPEN* data) {
+		// SimConnect opened successfully
+		SetLastError("");
+	}
+
+	void OnSimConnectQuit() {
+		// Simulator closed
+		SetLastError("Simulator quit");
+		connected_ = false;
+	}
+
+	void OnSimConnectException(SIMCONNECT_RECV_EXCEPTION* ex) {
+		SetLastError("SimConnect exception: " + std::to_string(ex->dwException));
+	}
+
+	void OnDataReceived(SIMCONNECT_RECV_CLIENT_DATA* clientData) {
+		if (clientData->dwDefineID != PMDG_NG3_DATA_DEFINITION) {
+			return;
+		}
+
+		// Extract PMDG_NG3_Data from client data message
+		// The data follows the header structure
+		auto* pmdgData = reinterpret_cast<PMDG_NG3_Data*>(&clientData[1]);
+
+		{
+			std::lock_guard<std::mutex> lock(dataMutex_);
+			std::memcpy(&currentData_, pmdgData, sizeof(PMDG_NG3_Data));
+		}
+
+		// Notify C# via callback
+		if (dataCallback_) {
+			dataCallback_(reinterpret_cast<const uint8_t*>(pmdgData), sizeof(PMDG_NG3_Data));
+		}
+	}
+
+	void DispatchLoop() {
 		while (running_) {
-			if (connected_) {
-				// Simulate data callback with test data
-				uint8_t testData[16] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
-										0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10};
-				if (dataCallback_) {
-					dataCallback_(testData, sizeof(testData));
+			if (hSimConnect_ && connected_) {
+				HRESULT hr = SimConnect_CallDispatch(hSimConnect_, DispatchProc, this);
+				if (FAILED(hr)) {
+					SetLastError("SimConnect_CallDispatch failed");
+					// Continue anyway - transient errors are common
 				}
 			}
-			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		}
+	}
+
+	void SetLastError(const std::string& error) {
+		std::lock_guard<std::mutex> lock(errorMutex_);
+		lastError_ = error;
+		if (!error.empty() && errorCallback_) {
+			errorCallback_(error.c_str());
 		}
 	}
 
@@ -34,24 +121,46 @@ public:
 		: dataCallback_(dataCallback),
 		  errorCallback_(errorCallback),
 		  connected_(false),
-		  running_(false) {
+		  running_(false),
+		  hSimConnect_(nullptr) {
+		std::memset(&currentData_, 0, sizeof(currentData_));
 	}
 
 	~Pmdg737Connection() {
-		Stop();
+		Disconnect();
 	}
 
 	bool Connect() {
-		// Stub: Will attempt SimConnect connection here
-		// For now, just return true to test P/Invoke
-		lastError_ = "";
+		if (connected_) {
+			return true;
+		}
+
+		// Open SimConnect connection
+		HRESULT hr = SimConnect_Open(&hSimConnect_, "FlightBridge PMDG 737", nullptr, 0, nullptr, 0);
+		if (FAILED(hr)) {
+			SetLastError("Failed to open SimConnect connection");
+			return false;
+		}
+
+		// Map PMDG_NG3_Data client data area
+		// When real SimConnect SDK is available, this would be:
+		// hr = SimConnect_MapClientDataNameToID(hSimConnect_, PMDG_NG3_DATA_NAME, PMDG_NG3_DATA_ID);
+		// hr = SimConnect_AddToClientDataDefinition(hSimConnect_, PMDG_NG3_DATA_DEFINITION, 0, sizeof(PMDG_NG3_Data), 0, 0);
+		// hr = SimConnect_RequestClientData(hSimConnect_, PMDG_NG3_DATA_ID, REQUEST_PMDG_NGX_DATA, PMDG_NG3_DATA_DEFINITION, 
+		//                                     SIMCONNECT_CLIENT_DATA_PERIOD_ON_SET, SIMCONNECT_CLIENT_DATA_REQUEST_FLAG_CHANGED);
+
+		// Map PMDG_NG3_Control client data area for sending events
+		// hr = SimConnect_MapClientDataNameToID(hSimConnect_, PMDG_NG3_CONTROL_NAME, PMDG_NG3_CONTROL_ID);
+		// hr = SimConnect_AddToClientDataDefinition(hSimConnect_, PMDG_NG3_CONTROL_DEFINITION, 0, sizeof(PMDG_NG3_Control), 0, 0);
+
+		SetLastError("");
 		connected_ = true;
 		return true;
 	}
 
 	bool Start() {
 		if (!connected_) {
-			lastError_ = "Not connected to aircraft";
+			SetLastError("Not connected to SimConnect");
 			return false;
 		}
 
@@ -60,26 +169,34 @@ public:
 		}
 
 		running_ = true;
-		workerThread_ = std::thread(&Pmdg737Connection::WorkerThreadProc, this);
+		dispatchThread_ = std::thread(&Pmdg737Connection::DispatchLoop, this);
 		return true;
 	}
 
 	void Stop() {
 		if (running_) {
 			running_ = false;
-			if (workerThread_.joinable()) {
-				workerThread_.join();
+			if (dispatchThread_.joinable()) {
+				dispatchThread_.join();
 			}
 		}
 	}
 
 	bool SendEvent(uint32_t eventId, uint32_t parameter) {
-		// Stub: Will send to SimConnect here
-		if (!connected_) {
-			lastError_ = "Not connected to aircraft";
+		if (!connected_ || !hSimConnect_) {
+			SetLastError("Not connected to SimConnect");
 			return false;
 		}
-		// Placeholder - just return success
+
+		// Send control event to PMDG aircraft via ClientData
+		// When real SimConnect SDK is available:
+		// PMDG_NG3_Control control;
+		// control.Event = eventId;
+		// control.Parameter = parameter;
+		// hr = SimConnect_SetClientData(hSimConnect_, PMDG_NG3_CONTROL_ID, PMDG_NG3_CONTROL_DEFINITION,
+		//                                 0, 0, sizeof(PMDG_NG3_Control), &control);
+
+		// For now, stub mode just returns success
 		return true;
 	}
 
@@ -88,11 +205,18 @@ public:
 	}
 
 	const char* GetLastError() const {
+		std::lock_guard<std::mutex> lock(errorMutex_);
 		return lastError_.c_str();
 	}
 
 	void Disconnect() {
 		Stop();
+
+		if (hSimConnect_) {
+			SimConnect_Close(hSimConnect_);
+			hSimConnect_ = nullptr;
+		}
+
 		connected_ = false;
 	}
 };
@@ -151,3 +275,6 @@ extern "C" {
 		delete connection;
 	}
 }
+
+
+

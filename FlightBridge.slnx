@@ -7,5 +7,7 @@
   </Project>
   <Project Path="FlightBridge.ServerHost/FlightBridge.ServerHost.csproj" />
   <Project Path="FlightBridge.Examples/FlightBridge.Examples.csproj" />
+  <Project Path="FlightBridge.Aircrafts.Common/FlightBridge.Aircrafts.Common.vcxproj" Id="9a8c8d7e-5678-4567-89ab-cdef01234568" />
   <Project Path="FlightBridge.Aircrafts.Pmdg737/FlightBridge.Aircrafts.Pmdg737.vcxproj" Id="8b7f7f7e-1234-4567-89ab-cdef01234567" />
 </Solution>
+
