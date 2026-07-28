@@ -204,6 +204,66 @@ public sealed class FlightBridgeClient : IAsyncDisposable
     }
 
     /// <summary>
+    /// Subscribes to aircraft data updates.
+    /// If fields are specified, only those fields will be received (when implemented).
+    /// If fields is null or empty, subscribes to all available data.
+    /// </summary>
+    public async Task SubscribeAsync(params string[]? fields)
+    {
+        if (!IsConnected)
+        {
+            throw new InvalidOperationException("Not connected to server");
+        }
+
+        var payload = new SubscribePayload
+        {
+            Fields = fields
+        };
+
+        var message = new FlightBridgeMessage
+        {
+            ProtocolVersion = 1,
+            Aircraft = _currentAircraft ?? AircraftType.Unknown,
+            MessageType = MessageType.Subscribe,
+            Sequence = DateTimeOffset.UtcNow.Ticks,
+            TimestampUtc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            Payload = MessagePackSerializer.Serialize(payload)
+        };
+
+        await SendMessageAsync(message, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Unsubscribes from aircraft data updates.
+    /// If fields are specified, unsubscribes from only those fields.
+    /// If fields is null or empty, unsubscribes from all data.
+    /// </summary>
+    public async Task UnsubscribeAsync(params string[]? fields)
+    {
+        if (!IsConnected)
+        {
+            throw new InvalidOperationException("Not connected to server");
+        }
+
+        var payload = new UnsubscribePayload
+        {
+            Fields = fields
+        };
+
+        var message = new FlightBridgeMessage
+        {
+            ProtocolVersion = 1,
+            Aircraft = _currentAircraft ?? AircraftType.Unknown,
+            MessageType = MessageType.Unsubscribe,
+            Sequence = DateTimeOffset.UtcNow.Ticks,
+            TimestampUtc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            Payload = MessagePackSerializer.Serialize(payload)
+        };
+
+        await SendMessageAsync(message, CancellationToken.None);
+    }
+
+    /// <summary>
     /// Disconnects from the server.
     /// </summary>
     public async Task DisconnectAsync(CancellationToken cancellationToken = default)

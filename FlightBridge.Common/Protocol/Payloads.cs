@@ -141,3 +141,32 @@ public sealed class ErrorPayload
     [Key(2)]
     public string? Details { get; set; }
 }
+
+/// <summary>
+/// Payload for Subscribe message (client to server).
+/// Allows clients to request specific aircraft data fields.
+/// </summary>
+[MessagePackObject]
+public sealed class SubscribePayload
+{
+    /// <summary>
+    /// List of field names to subscribe to.
+    /// Empty or null means subscribe to all available fields.
+    /// </summary>
+    [Key(0)]
+    public string[]? Fields { get; set; }
+}
+
+/// <summary>
+/// Payload for Unsubscribe message (client to server).
+/// </summary>
+[MessagePackObject]
+public sealed class UnsubscribePayload
+{
+    /// <summary>
+    /// Optional: specific fields to unsubscribe from.
+    /// If null or empty, unsubscribes from all data.
+    /// </summary>
+    [Key(0)]
+    public string[]? Fields { get; set; }
+}

@@ -22,6 +22,9 @@ public sealed class WebSocketHandler : IAsyncDisposable
     // Track all connected clients
     private readonly ConcurrentDictionary<string, System.Net.WebSockets.WebSocket> _clients = new();
 
+    // Track subscriptions per client (clientId -> set of subscribed field names)
+    private readonly ConcurrentDictionary<string, HashSet<string>> _subscriptions = new();
+
     // Rate limiters per client
     private readonly ConcurrentDictionary<string, RateLimiter> _rateLimiters = new();
 
@@ -108,6 +111,7 @@ public sealed class WebSocketHandler : IAsyncDisposable
             // Clean up
             _clients.TryRemove(clientId, out _);
             _rateLimiters.TryRemove(clientId, out _);
+            _subscriptions.TryRemove(clientId, out _);
 
             if (webSocket.State == WebSocketState.Open)
             {
@@ -249,25 +253,11 @@ public sealed class WebSocketHandler : IAsyncDisposable
                     break;
 
                 case MessageType.Subscribe:
-                    // TODO: Implement subscription management
-                    _logger.Debug("Subscribe not yet implemented");
-
-                    var notImplMessage = MessageBuilder.CreateError(
-                        "NOT_IMPLEMENTED",
-                        "Subscription management is not yet implemented");
-
-                    await SendToClientAsync(clientId, notImplMessage);
+                    await HandleSubscribeAsync(clientId, message);
                     break;
 
                 case MessageType.Unsubscribe:
-                    // TODO: Implement subscription management
-                    _logger.Debug("Unsubscribe not yet implemented");
-
-                    var notImplMessage2 = MessageBuilder.CreateError(
-                        "NOT_IMPLEMENTED",
-                        "Subscription management is not yet implemented");
-
-                    await SendToClientAsync(clientId, notImplMessage2);
+                    await HandleUnsubscribeAsync(clientId, message);
                     break;
 
                 default:
@@ -434,6 +424,130 @@ public sealed class WebSocketHandler : IAsyncDisposable
         }
     }
 
+    private async Task HandleSubscribeAsync(string clientId, FlightBridgeMessage message)
+    {
+        try
+        {
+            SubscribePayload? payload = null;
+
+            if (message.Payload != null && message.Payload.Length > 0)
+            {
+                try
+                {
+                    payload = MessagePackSerializer.Deserialize<SubscribePayload>(message.Payload);
+                }
+                catch (MessagePackSerializationException ex)
+                {
+                    _logger.Error(ex, "Invalid Subscribe payload from {ClientId}", clientId);
+
+                    var errorMessage = MessageBuilder.CreateError(
+                        "INVALID_PAYLOAD",
+                        "Subscribe payload is malformed");
+
+                    await SendToClientAsync(clientId, errorMessage);
+                    return;
+                }
+            }
+
+            // Get or create subscription set for this client
+            var subscriptions = _subscriptions.GetOrAdd(clientId, _ => new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+
+            lock (subscriptions)
+            {
+                if (payload?.Fields == null || payload.Fields.Length == 0)
+                {
+                    // Subscribe to all fields (clear specific subscriptions)
+                    subscriptions.Clear();
+                    _logger.Information("Client {ClientId} subscribed to all aircraft data fields", clientId);
+                }
+                else
+                {
+                    // Subscribe to specific fields
+                    foreach (var field in payload.Fields)
+                    {
+                        subscriptions.Add(field);
+                    }
+                    _logger.Information("Client {ClientId} subscribed to {FieldCount} field(s): {Fields}", 
+                        clientId, payload.Fields.Length, string.Join(", ", payload.Fields));
+                }
+            }
+
+            _logger.Debug("Subscribe successful for client {ClientId}", clientId);
+        }
+        catch (Exception ex)
+        {
+            _logger.Error(ex, "Error handling subscribe from client {ClientId}", clientId);
+
+            var errorMessage = MessageBuilder.CreateError(
+                "SUBSCRIBE_FAILED",
+                "Failed to process subscription");
+
+            await SendToClientAsync(clientId, errorMessage);
+        }
+    }
+
+    private async Task HandleUnsubscribeAsync(string clientId, FlightBridgeMessage message)
+    {
+        try
+        {
+            UnsubscribePayload? payload = null;
+
+            if (message.Payload != null && message.Payload.Length > 0)
+            {
+                try
+                {
+                    payload = MessagePackSerializer.Deserialize<UnsubscribePayload>(message.Payload);
+                }
+                catch (MessagePackSerializationException ex)
+                {
+                    _logger.Error(ex, "Invalid Unsubscribe payload from {ClientId}", clientId);
+
+                    var errorMessage = MessageBuilder.CreateError(
+                        "INVALID_PAYLOAD",
+                        "Unsubscribe payload is malformed");
+
+                    await SendToClientAsync(clientId, errorMessage);
+                    return;
+                }
+            }
+
+            if (_subscriptions.TryGetValue(clientId, out var subscriptions))
+            {
+                lock (subscriptions)
+                {
+                    if (payload?.Fields == null || payload.Fields.Length == 0)
+                    {
+                        // Unsubscribe from all
+                        subscriptions.Clear();
+                        _logger.Information("Client {ClientId} unsubscribed from all aircraft data", clientId);
+                    }
+                    else
+                    {
+                        // Unsubscribe from specific fields
+                        foreach (var field in payload.Fields)
+                        {
+                            subscriptions.Remove(field);
+                        }
+                        _logger.Information("Client {ClientId} unsubscribed from {FieldCount} field(s): {Fields}",
+                            clientId, payload.Fields.Length, string.Join(", ", payload.Fields));
+                    }
+                }
+            }
+
+            _logger.Debug("Unsubscribe successful for client {ClientId}", clientId);
+        }
+        catch (Exception ex)
+        {
+            _logger.Error(ex, "Error handling unsubscribe from client {ClientId}", clientId);
+
+            var errorMessage = MessageBuilder.CreateError(
+                "UNSUBSCRIBE_FAILED",
+                "Failed to process unsubscription");
+
+            await SendToClientAsync(clientId, errorMessage);
+        }
+    }
+
     /// <summary>
     /// Broadcasts aircraft connected to all clients.
     /// </summary>
@@ -457,7 +571,7 @@ public sealed class WebSocketHandler : IAsyncDisposable
     }
 
     /// <summary>
-    /// Broadcasts aircraft data to all clients.
+    /// Broadcasts aircraft data to subscribed clients.
     /// </summary>
     private async void OnAircraftDataReceived(object? sender, AircraftDataReceivedEventArgs e)
     {
@@ -470,7 +584,43 @@ public sealed class WebSocketHandler : IAsyncDisposable
             _orchestrator.CurrentAircraftType.Value,
             e.Data);
 
-        await BroadcastAsync(message);
+        // Only broadcast to clients that have active subscriptions
+        await BroadcastToSubscribedClientsAsync(message);
+    }
+
+    private async Task BroadcastToSubscribedClientsAsync(FlightBridgeMessage message)
+    {
+        if (_clients.Count == 0)
+        {
+            _logger.Debug("No clients connected, skipping broadcast");
+            return;
+        }
+
+        // Get clients with active subscriptions
+        var subscribedClients = _subscriptions.Keys.ToList();
+
+        if (subscribedClients.Count == 0)
+        {
+            _logger.Debug("No subscribed clients, skipping data broadcast");
+            return;
+        }
+
+        try
+        {
+            var data = MessagePackSerializer.Serialize(message);
+
+            var tasks = subscribedClients
+                .Where(clientId => _clients.ContainsKey(clientId))
+                .Select(clientId => SendToClientInternalAsync(clientId, _clients[clientId], data));
+
+            await Task.WhenAll(tasks);
+
+            _logger.Debug("Broadcast aircraft data to {Count} subscribed client(s)", subscribedClients.Count);
+        }
+        catch (Exception ex)
+        {
+            _logger.Error(ex, "Error broadcasting to subscribed clients");
+        }
     }
 
     private async Task BroadcastAsync(FlightBridgeMessage message)

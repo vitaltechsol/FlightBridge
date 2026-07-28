@@ -12,4 +12,13 @@
     <ProjectReference Include="..\FlightBridge.Common\FlightBridge.Common.csproj" />
   </ItemGroup>
 
+  <!-- Copy native PMDG 737 DLL and dependencies to output -->
+  <Target Name="CopyNativeModules" AfterTargets="Build">
+    <ItemGroup>
+      <NativeDlls Include="$(SolutionDir)bin\x64\$(Configuration)\*.dll" />
+    </ItemGroup>
+    <Copy SourceFiles="@(NativeDlls)" DestinationFolder="$(OutputPath)" SkipUnchangedFiles="true" />
+    <Message Text="Copied native PMDG 737 module and dependencies to $(OutputPath)" Importance="high" />
+  </Target>
+
 </Project>

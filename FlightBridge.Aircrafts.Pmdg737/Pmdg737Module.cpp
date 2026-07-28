@@ -2,7 +2,8 @@
 #include "SDK/PMDG_NG3_SDK.h"
 
 // Use stub mode for development without real SimConnect SDK
-#define SIMCONNECT_STUB_MODE
+// Comment out for real simulator testing:
+// #define SIMCONNECT_STUB_MODE
 #include <SimConnect_Stub.h>
 
 #include <string>
@@ -11,6 +12,11 @@
 #include <mutex>
 #include <cstring>
 #include <memory>
+
+// SimConnect request IDs
+enum {
+	REQUEST_PMDG_NGX_DATA = 0
+};
 
 // SimConnect integration for PMDG 737 NGX
 class Pmdg737Connection {
@@ -143,15 +149,43 @@ public:
 		}
 
 		// Map PMDG_NG3_Data client data area
-		// When real SimConnect SDK is available, this would be:
-		// hr = SimConnect_MapClientDataNameToID(hSimConnect_, PMDG_NG3_DATA_NAME, PMDG_NG3_DATA_ID);
-		// hr = SimConnect_AddToClientDataDefinition(hSimConnect_, PMDG_NG3_DATA_DEFINITION, 0, sizeof(PMDG_NG3_Data), 0, 0);
-		// hr = SimConnect_RequestClientData(hSimConnect_, PMDG_NG3_DATA_ID, REQUEST_PMDG_NGX_DATA, PMDG_NG3_DATA_DEFINITION, 
-		//                                     SIMCONNECT_CLIENT_DATA_PERIOD_ON_SET, SIMCONNECT_CLIENT_DATA_REQUEST_FLAG_CHANGED);
+		hr = SimConnect_MapClientDataNameToID(hSimConnect_, PMDG_NG3_DATA_NAME, PMDG_NG3_DATA_ID);
+		if (FAILED(hr)) {
+			SetLastError("Failed to map PMDG data name to ID");
+			SimConnect_Close(hSimConnect_);
+			hSimConnect_ = nullptr;
+			return false;
+		}
+
+		hr = SimConnect_AddToClientDataDefinition(hSimConnect_, PMDG_NG3_DATA_DEFINITION, 0, sizeof(PMDG_NG3_Data), 0, 0);
+		if (FAILED(hr)) {
+			SetLastError("Failed to add PMDG data definition");
+			SimConnect_Close(hSimConnect_);
+			hSimConnect_ = nullptr;
+			return false;
+		}
+
+		hr = SimConnect_RequestClientData(hSimConnect_, PMDG_NG3_DATA_ID, REQUEST_PMDG_NGX_DATA, PMDG_NG3_DATA_DEFINITION, 
+											SIMCONNECT_CLIENT_DATA_PERIOD_ON_SET, SIMCONNECT_CLIENT_DATA_REQUEST_FLAG_CHANGED, 0, 0, 0);
+		if (FAILED(hr)) {
+			SetLastError("Failed to request PMDG data");
+			SimConnect_Close(hSimConnect_);
+			hSimConnect_ = nullptr;
+			return false;
+		}
 
 		// Map PMDG_NG3_Control client data area for sending events
-		// hr = SimConnect_MapClientDataNameToID(hSimConnect_, PMDG_NG3_CONTROL_NAME, PMDG_NG3_CONTROL_ID);
-		// hr = SimConnect_AddToClientDataDefinition(hSimConnect_, PMDG_NG3_CONTROL_DEFINITION, 0, sizeof(PMDG_NG3_Control), 0, 0);
+		hr = SimConnect_MapClientDataNameToID(hSimConnect_, PMDG_NG3_CONTROL_NAME, PMDG_NG3_CONTROL_ID);
+		if (FAILED(hr)) {
+			SetLastError("Failed to map PMDG control name to ID");
+			// Continue anyway - data reception is more important than sending
+		}
+
+		hr = SimConnect_AddToClientDataDefinition(hSimConnect_, PMDG_NG3_CONTROL_DEFINITION, 0, sizeof(PMDG_NG3_Control), 0, 0);
+		if (FAILED(hr)) {
+			SetLastError("Failed to add PMDG control definition");
+			// Continue anyway
+		}
 
 		SetLastError("");
 		connected_ = true;
@@ -189,14 +223,16 @@ public:
 		}
 
 		// Send control event to PMDG aircraft via ClientData
-		// When real SimConnect SDK is available:
-		// PMDG_NG3_Control control;
-		// control.Event = eventId;
-		// control.Parameter = parameter;
-		// hr = SimConnect_SetClientData(hSimConnect_, PMDG_NG3_CONTROL_ID, PMDG_NG3_CONTROL_DEFINITION,
-		//                                 0, 0, sizeof(PMDG_NG3_Control), &control);
+		PMDG_NG3_Control control;
+		control.Event = eventId;
+		control.Parameter = parameter;
 
-		// For now, stub mode just returns success
+		HRESULT hr = SimConnect_SetClientData(hSimConnect_, PMDG_NG3_CONTROL_ID, PMDG_NG3_CONTROL_DEFINITION,
+												0, 0, sizeof(PMDG_NG3_Control), &control);
+		if (FAILED(hr)) {
+			SetLastError("Failed to send PMDG control event");
+			return false;
+		}
 		return true;
 	}
 

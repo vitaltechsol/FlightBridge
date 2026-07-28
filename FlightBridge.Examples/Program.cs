@@ -22,6 +22,21 @@ class Program
         {
             Console.WriteLine($"✓ Aircraft Connected: {e.AircraftType} ({e.AircraftName})");
             Console.WriteLine($"  Timestamp: {e.Timestamp}");
+
+            // Subscribe to all data when aircraft connects
+            Console.WriteLine("  Subscribing to all aircraft data...");
+            Task.Run(async () =>
+            {
+                try
+                {
+                    await client.SubscribeAsync(); // Subscribe to all fields
+                    Console.WriteLine("  ✓ Subscribed to all aircraft data");
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"  ✗ Failed to subscribe: {ex.Message}");
+                }
+            });
         };
 
         client.AircraftDisconnected += (sender, e) =>

@@ -52,15 +52,11 @@ class Program
             _server = new FlightBridgeServer(_logger, config);
 
             // Create available aircraft modules
-            // TODO: Enable when native DLL is available (Phase 3)
-            var aircraftModules = Array.Empty<IAircraftModule>();
-            /*
-            var aircraftModules = new[]
+            var aircraftModules = new IAircraftModule[]
             {
                 new Pmdg737Module(_logger)
             };
-            */
-            Console.WriteLine($"   ✓ Server created (aircraft modules will be added in Phase 3)\n");
+            Console.WriteLine($"   ✓ Server created with {aircraftModules.Length} aircraft module(s)\n");
 
             // Start server
             Console.WriteLine("▶ Starting WebSocket server...");
